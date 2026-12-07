@@ -1,0 +1,77 @@
+name: Reusable Picture Size
+
+# Shared picture-size guard for every repo in this org: fails a pull request that adds a picture that is too big for what it shows
+# (over 300,000 bytes, or a full-colour PNG over 64 KB, which should be a 256-colour palette PNG). Existing big pictures sit on a
+# baseline file in the calling repo, so the guard only stops new ones; the baseline can only shrink (a stale entry fails).
+# See picture-size/README.md.
+#
+# Usage from a calling repo's own workflow (pin the SHA of the commit that added or last changed this file, and pass the same SHA
+# as `tools-ref`, which is where the checker script is read from):
+#
+#   jobs:
+#     picture-size:
+#       permissions:
+#         contents: read
+#       uses: Project-Arrakis/.github/.github/workflows/reusable-picture-size.yml@<40-hex-sha>
+#       with:
+#         tools-ref: <same 40-hex-sha>
+
+on:
+  workflow_call:
+    inputs:
+      tools-ref:
+        description: "Full 40-hex commit SHA of Project-Arrakis/.github from which picture-size/check_picture_size.py is read. Use the SHA this workflow is pinned at."
+        required: true
+        type: string
+      baseline:
+        description: "Path of the baseline file in the calling repo, relative to its root. Must not be absolute and must not contain '..'. A missing file means no pictures are waived."
+        type: string
+        default: ".github/picture-size-baseline.json"
+      max-bytes:
+        description: "Largest picture allowed, in bytes."
+        type: number
+        default: 300000
+      full-colour-bytes:
+        description: "Largest full-colour (RGB or RGBA) PNG allowed, in bytes."
+        type: number
+        default: 65536
+
+permissions:
+  contents: read
+
+jobs:
+  picture-size:
+    name: picture-size
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check the inputs
+        env:
+          TOOLS_REF: ${{ inputs.tools-ref }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TOOLS_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::tools-ref must be a full 40-hex commit SHA"
+            exit 1
+          fi
+          case "$BASELINE" in
+            /*|*..*|"") echo "::error::baseline must be a relative path without '..'"; exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Project-Arrakis/.github
+          ref: ${{ inputs.tools-ref }}
+          path: .picture-size-tools
+          persist-credentials: false
+      - name: Check the pictures
+        env:
+          BASELINE: ${{ inputs.baseline }}
+          MAX_BYTES: ${{ inputs.max-bytes }}
+          FULL_COLOUR_BYTES: ${{ inputs.full-colour-bytes }}
+        run: |
+          set -euo pipefail
+          python3 -I .picture-size-tools/picture-size/check_picture_size.py --root . --baseline "$BASELINE" --max-bytes "$MAX_BYTES" --full-colour-bytes "$FULL_COLOUR_BYTES"

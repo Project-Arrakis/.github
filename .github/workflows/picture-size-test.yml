@@ -1,0 +1,29 @@
+name: Picture size checker tests
+
+# Runs the unit tests of picture-size/check_picture_size.py when it or its tests change.
+
+on:
+  pull_request:
+    paths:
+      - "picture-size/**"
+      - ".github/workflows/picture-size-test.yml"
+  push:
+    branches: [main]
+    paths:
+      - "picture-size/**"
+      - ".github/workflows/picture-size-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: picture-size tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the tests
+        run: python3 -I picture-size/test_check_picture_size.py
