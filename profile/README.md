@@ -313,6 +313,12 @@ Our organization fork of Dune: Awakening Docker is primarily used for integratio
 
 ---
 
+## Credits
+
+.github is part of [Project Arrakis](https://github.com/Project-Arrakis), created and maintained by Dark Dante ([yacketrj](https://github.com/yacketrj)) with contributions from the community. Please credit Dark Dante (yacketrj - Project Arrakis) as the original developer when sharing or redistributing the project, and when you use any part of its code or tooling in your own project.
+
+---
+
 ## ⚠️ Disclaimer
 
 Project Arrakis is an independent, community-developed open-source engineering and gaming project.
