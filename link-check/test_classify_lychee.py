@@ -110,7 +110,7 @@ class RealReports(RunCase):
 
     def test_a_clean_report_passes(self):
         data = real("http503")
-        data["error_map"], data["errors"] = {}, 0
+        data.update(error_map={}, errors=0, successful=2)
         code, out, _ = self.run_check(data, 0)
         self.assertEqual((code, out), (0, ""))
 
@@ -254,7 +254,7 @@ class NothingHidesBehindAWarning(RunCase):
 
     def test_no_links_fails_unless_allowed(self):
         data = real("http503")
-        data["error_map"], data["errors"], data["total"] = {}, 0, 0
+        data.update(error_map={}, errors=0, successful=0, total=0)
         self.assertEqual(self.run_check(data, 0)[0], 1)
         self.assertEqual(self.run_check(data, 0, fail_if_empty=False)[0], 0)
 
@@ -285,7 +285,7 @@ class ReportOnlyMode(RunCase):
 
     def test_an_empty_run_still_fails_when_asked(self):
         data = real("http503")
-        data["error_map"], data["errors"], data["total"] = {}, 0, 0
+        data.update(error_map={}, errors=0, successful=0, total=0)
         self.assertEqual(self.run_check(data, 0, fail_on_error=False)[0], 1)
 
 

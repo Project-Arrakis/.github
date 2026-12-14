@@ -47,8 +47,10 @@ on:
           or does not add up, and on a lychee exit code that is not a link
           result. Set false to report-only (e.g. while first adopting this on a
           repo with known-broken external links to triage): then all of those
-          are warnings and only an empty run (see fail-if-empty) can fail the
-          job.
+          are warnings. The job can still fail for other reasons: an empty run
+          (see fail-if-empty), an invalid transient-status-codes, a failing
+          lychee step (for instance its binary cannot be downloaded), the
+          time limit (timeout-minutes) or a crash of the deciding script.
         type: boolean
         default: true
       fail-if-empty:
@@ -85,11 +87,19 @@ on:
       transient-status-codes:
         description: >-
           Comma-separated HTTP status codes that count as "the server is
-          having a bad moment" and only warn (a timeout always does). 500,
-          501, 505 and above, and the 52x codes of a dead origin, stay errors
-          by default.
+          having a bad moment" and only warn (a timeout always does). A code
+          listed here NEVER fails the job, so keep to 408, 429 and 5xx; other
+          codes are refused. 500, 501, 505 and above, and the 52x codes of a
+          dead origin, stay errors by default.
         type: string
         default: "429,502,503,504"
+      timeout-minutes:
+        description: >-
+          Time limit of the job. Applies in report-only mode too: a run
+          with many slow dead links (each takes about two minutes, one host at
+          a time) is cancelled at the limit and the job is red.
+        type: number
+        default: 20
     outputs:
       broken-links:
         description: Number of links reported as broken (errors).
@@ -102,7 +112,7 @@ jobs:
   link-check:
     name: link-check
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
     outputs:
@@ -114,11 +124,14 @@ jobs:
           TRANSIENT_CODES: ${{ inputs.transient-status-codes }}
         run: |
           set -euo pipefail
-          if ! printf '%s' "$TRANSIENT_CODES" | grep -Eq '^[0-9]{3}(,[0-9]{3})*$'; then
-            echo "::error::transient-status-codes must be three-digit status codes separated by commas"
+          code='(408|429|5[0-9]{2})'
+          if ! [[ "$TRANSIENT_CODES" =~ ^${code}(,${code})*$ ]]; then
+            echo "::error::transient-status-codes must be a comma-separated list of 408, 429 or 5xx status codes"
             exit 1
           fi
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
       - name: Run lychee
         id: lychee
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -182,6 +195,10 @@ jobs:
           import sys
 
           MAX_LISTED = 50
+          # lychee counts every response in `total` and in exactly one of these (lychee-bin/src/formatters/stats/response.rs, v0.24.2);
+          # its exit code is 2 when `errors` or `timeouts` is not zero. `unknown` only comes from mail addresses, which this workflow does
+          # not ask lychee to check, so any is unexpected.
+          PARTITION = ("successful", "unknown", "unsupported", "timeouts", "excludes", "errors")
 
 
           def clean(text):
@@ -220,8 +237,18 @@ jobs:
           def parse(report):
               """The readable (map, source, response) entries, and what is wrong with the report."""
               problems, found = [], []
-              if not is_int(report.get("total")):
-                  problems.append("the report has no usable total")
+              counters = {}
+              for name in ("total",) + PARTITION:
+                  value = report.get(name)
+                  if is_int(value) and value >= 0:
+                      counters[name] = value
+                  else:
+                      problems.append("the report has no usable " + name + " count")
+              if len(counters) == len(PARTITION) + 1:
+                  if counters["total"] != sum(counters[name] for name in PARTITION):
+                      problems.append("the counters do not add up to the total")
+                  if counters["unknown"] > 0:
+                      problems.append(str(counters["unknown"]) + " links have an unknown status, which lychee could not tell is working")
               for key, count_key in (("error_map", "errors"), ("timeout_map", "timeouts")):
                   mapping = report.get(key)
                   if not isinstance(mapping, dict):
@@ -230,7 +257,7 @@ jobs:
                   listed = 0
                   for source, responses in mapping.items():
                       if not isinstance(responses, list):
-                          problems.append(key + " has an entry for " + clean(source) + " that is not a list")
+                          problems.append(key + " has an entry for " + code_span(source) + " that is not a list")
                           continue
                       for response in responses:
                           listed += 1
@@ -238,12 +265,10 @@ jobs:
                               found.append((key, source, response))
                           else:
                               problems.append("an entry in " + key + " cannot be read")
-                  expected = report.get(count_key)
-                  if not is_int(expected):
-                      problems.append("the report has no usable " + count_key + " count")
-                  elif expected != listed:
+                  expected = counters.get(count_key)
+                  if expected is not None and expected != listed:
                       problems.append(count_key + " count " + str(expected) + " does not match the " + str(listed) + " entries in " + key)
-              return found, problems
+              return found, problems, counters
 
 
           def is_transient(key, response, codes):
@@ -302,7 +327,7 @@ jobs:
                   write_outputs(output_path, 0, 0)
                   return 1 if fail_on_error else 0
 
-              found, problems = parse(report)
+              found, problems, counters = parse(report)
               transient, hard = [], []
               for key, source, response in found:
                   (transient if is_transient(key, response, codes) else hard).append((source, response))
@@ -314,8 +339,12 @@ jobs:
               if fail_on_error and exit_code not in (0, 2):
                   notes.append("lychee exited with code " + str(exit_code) + ", which is not a link result.")
                   failed = True
+              failures = counters.get("errors", 0) + counters.get("timeouts", 0)
               if fail_on_error and exit_code == 2 and not hard and not transient and not problems:
                   notes.append("lychee reported link failures but the report lists none.")
+                  failed = True
+              if fail_on_error and exit_code in (0, 2) and "errors" in counters and "timeouts" in counters and (exit_code == 2) != (failures > 0):
+                  notes.append("lychee's exit code " + str(exit_code) + " does not match its counters (" + str(failures) + " failed links).")
                   failed = True
               total = report.get("total")
               empty = fail_if_empty and is_int(total) and total == 0
@@ -354,10 +383,10 @@ jobs:
 
 
           def parse_codes(value):
-              try:
-                  return {int(part) for part in str(value).split(",") if part.strip()}
-              except ValueError:
-                  raise argparse.ArgumentTypeError("expected comma-separated status codes, got " + repr(value))
+              parts = str(value).split(",")
+              if not all(len(part) == 3 and part.isascii() and part.isdigit() for part in parts):
+                  raise argparse.ArgumentTypeError("expected comma-separated three-digit status codes, got " + repr(value))
+              return {int(part) for part in parts}
 
 
           def main(argv=None):
