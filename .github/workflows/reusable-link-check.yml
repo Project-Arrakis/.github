@@ -20,14 +20,19 @@ name: Reusable Link Check
 #       uses: Project-Arrakis/.github/.github/workflows/reusable-link-check.yml@main
 #
 # Pin to a commit SHA instead of @main for a repo that wants to control
-# exactly when it picks up changes to this shared workflow.
+# exactly when it picks up changes to this shared workflow. Pinning pins
+# everything: the script that decides the result is written out by this file
+# (the step "Decide the result"), and the actions and the lychee version are
+# fixed in this file, so nothing is read from any other ref of this repository.
 #
-# A link that answers 5xx or 429, or that times out, is a server having a bad
-# moment, not a dead link: lychee retries it, and if it is still down it is
-# reported as a warning and does not fail the job. A real broken link (404 and
-# other 4xx, a moved or missing internal file) still fails it. The decision is
-# made by link-check/classify_lychee.py from lychee's JSON report; see
-# link-check/README.md.
+# A link that answers 429, 502, 503 or 504, or that times out, is a server
+# having a bad moment, not a dead link: lychee retries it, and if it is still
+# down it is reported as a warning and does not fail the job. A warning is not
+# a pass for hygiene: it names a link nobody could open in this run. Every
+# other error lychee reports (404 and the other 4xx, 500 and the other 5xx, a
+# moved or missing internal file, a link that cannot be resolved) still fails
+# the job. See link-check/README.md. The tests in link-check/ run the very text
+# of the script that is in this file.
 
 on:
   workflow_call:
@@ -37,7 +42,13 @@ on:
         type: string
         default: "docs/**/*.md README.md CHANGELOG.md"
       fail-on-error:
-        description: "Fail the job on a broken link. Set false to report-only (e.g. while first adopting this on a repo with known-broken external links to triage)."
+        description: >-
+          Fail the job on a broken link, on a lychee run that cannot be read
+          or does not add up, and on a lychee exit code that is not a link
+          result. Set false to report-only (e.g. while first adopting this on a
+          repo with known-broken external links to triage): then all of those
+          are warnings and only an empty run (see fail-if-empty) can fail the
+          job.
         type: boolean
         default: true
       fail-if-empty:
@@ -66,41 +77,48 @@ on:
         default: ""
       transient-errors-as-warnings:
         description: >-
-          Report a link that answers 5xx or 429, or that times out, as a
-          warning instead of failing the job. Set false to fail on them as
-          before.
+          Report a link that answers one of transient-status-codes, or that
+          times out, as a warning instead of failing the job. Set false to
+          fail on them as before.
         type: boolean
         default: true
-      tools-ref:
+      transient-status-codes:
         description: >-
-          Branch, tag or commit of Project-Arrakis/.github from which
-          link-check/classify_lychee.py is read. The default follows main, like
-          the @main this workflow is normally called at; pass the SHA this
-          workflow is pinned at to pin the script too.
+          Comma-separated HTTP status codes that count as "the server is
+          having a bad moment" and only warn (a timeout always does). 500,
+          501, 505 and above, and the 52x codes of a dead origin, stay errors
+          by default.
         type: string
-        default: "main"
+        default: "429,502,503,504"
+    outputs:
+      broken-links:
+        description: Number of links reported as broken (errors).
+        value: ${{ jobs.link-check.outputs.broken-links }}
+      unreachable-links:
+        description: Number of links reported as unreachable for now (warnings).
+        value: ${{ jobs.link-check.outputs.unreachable-links }}
 
 jobs:
   link-check:
     name: link-check
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      broken-links: ${{ steps.decide.outputs.broken-links }}
+      unreachable-links: ${{ steps.decide.outputs.unreachable-links }}
     steps:
       - name: Check the inputs
         env:
-          TOOLS_REF: ${{ inputs.tools-ref }}
+          TRANSIENT_CODES: ${{ inputs.transient-status-codes }}
         run: |
           set -euo pipefail
-          if ! printf '%s' "$TOOLS_REF" | grep -Eq '^[A-Za-z0-9._/-]{1,100}$'; then
-            echo "::error::tools-ref has characters a branch, tag or commit does not"
+          if ! printf '%s' "$TRANSIENT_CODES" | grep -Eq '^[0-9]{3}(,[0-9]{3})*$'; then
+            echo "::error::transient-status-codes must be three-digit status codes separated by commas"
             exit 1
           fi
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-        with:
-          repository: Project-Arrakis/.github
-          ref: ${{ inputs.tools-ref }}
-          path: .link-check-tools
-          persist-credentials: false
       - name: Run lychee
         id: lychee
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -108,12 +126,13 @@ jobs:
           # The lychee version is set here so that a newer lychee-action (whose
           # default moves with it) cannot change it unnoticed.
           lycheeVersion: v0.24.2
-          # JSON, not markdown: the report is read by classify_lychee.py below.
-          # The action's own failure and empty-run checks are switched off for
-          # the same reason (its empty check reads the markdown report); the
-          # classifier does both.
+          # JSON, not markdown: the report is read by the next step. The
+          # action's own failure and empty-run checks are switched off for the
+          # same reason (its empty check reads the markdown report); the next
+          # step does both. The report goes under the runner's temp folder, so
+          # nothing in the checked repository can stand in for it.
           format: json
-          output: lychee/out.json
+          output: ${{ runner.temp }}/lychee/out.json
           jobSummary: false
           checkbox: false
           fail: false
@@ -122,22 +141,241 @@ jobs:
           # so an unquoted regex containing shell metacharacters (parens,
           # pipes, `$`) breaks parsing -- the exclude value must be wrapped
           # in its own quotes to survive eval as a single argument.
-          # Four retries five seconds apart: lychee retries 5xx, 429 and
-          # timeouts (its default is three retries one second apart).
+          # lychee retries 5xx, 408, 429 and timeouts (its default is three
+          # retries one second apart; here four, five seconds apart). Each
+          # request times out after 20 seconds; measured on a runner, one
+          # link that never answers takes about 125 seconds. lychee already
+          # limits every host to 10 requests at once, 50 ms apart
+          # (--host-concurrency, --host-request-interval), so many dead links
+          # on one host take several times that; timeout-minutes above bounds
+          # the whole job.
           args: >-
             --no-progress
             --max-retries 4
             --retry-wait-time 5
-            --exclude-path .link-check-tools
             --accept 200,201,202,203,204,206,301,302,303,307,308
             ${{ inputs.exclude != '' && format('--exclude ''{0}''', inputs.exclude) || '' }}
             ${{ inputs.paths }}
       - name: Decide the result
+        id: decide
         env:
           EXIT_CODE: ${{ steps.lychee.outputs.exit_code }}
           FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
           FAIL_IF_EMPTY: ${{ inputs.fail-if-empty }}
           TRANSIENT_AS_WARNINGS: ${{ inputs.transient-errors-as-warnings }}
+          TRANSIENT_CODES: ${{ inputs.transient-status-codes }}
         run: |
           set -euo pipefail
-          python3 -I .link-check-tools/link-check/classify_lychee.py --report lychee/out.json --exit-code "${EXIT_CODE:-99}" --fail-on-error "$FAIL_ON_ERROR" --fail-if-empty "$FAIL_IF_EMPTY" --transient-as-warnings "$TRANSIENT_AS_WARNINGS"
+          cat > "$RUNNER_TEMP/classify_lychee.py" <<'PYTHON'
+          """Decide whether a lychee run fails the job, from lychee's JSON report.
+
+          A link that answers one of the transient status codes, or that times out, is a server having a bad moment: it is
+          reported as a warning and does not fail the job. Every other error lychee reports fails it. The check fails closed:
+          a report that is missing, unreadable or does not add up (lychee's own counts against the entries read), an exit code
+          other than 0 or 2, an exit code 2 that the report does not explain, and (when asked) a run with no links all fail.
+          With fail-on-error false all of those are warnings and only an empty run can fail the job.
+          """
+
+          import argparse
+          import json
+          import os
+          import sys
+
+          MAX_LISTED = 50
+
+
+          def clean(text):
+              """One line, no control characters: report text comes from files a pull request can change."""
+              return "".join(ch if ch.isprintable() else " " for ch in str(text)).strip()
+
+
+          def code_span(text):
+              return "`" + clean(text).replace("`", "%60") + "`"
+
+
+          def annotation(level, message, file=None, line=None):
+              def esc_data(value):
+                  return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+              def esc_prop(value):
+                  return esc_data(value).replace(":", "%3A").replace(",", "%2C")
+
+              props = []
+              if file:
+                  props.append("file=" + esc_prop(clean(file)))
+              if isinstance(line, int) and not isinstance(line, bool):
+                  props.append("line=" + str(line))
+              head = "::" + level + (" " + ",".join(props) if props else "") + "::"
+              return head + esc_data(clean(message))
+
+
+          def is_int(value):
+              return isinstance(value, int) and not isinstance(value, bool)
+
+
+          def readable(response):
+              return isinstance(response, dict) and isinstance(response.get("url"), str) and isinstance(response.get("status"), dict)
+
+
+          def parse(report):
+              """The readable (map, source, response) entries, and what is wrong with the report."""
+              problems, found = [], []
+              if not is_int(report.get("total")):
+                  problems.append("the report has no usable total")
+              for key, count_key in (("error_map", "errors"), ("timeout_map", "timeouts")):
+                  mapping = report.get(key)
+                  if not isinstance(mapping, dict):
+                      problems.append(key + " is missing or not an object")
+                      continue
+                  listed = 0
+                  for source, responses in mapping.items():
+                      if not isinstance(responses, list):
+                          problems.append(key + " has an entry for " + clean(source) + " that is not a list")
+                          continue
+                      for response in responses:
+                          listed += 1
+                          if readable(response):
+                              found.append((key, source, response))
+                          else:
+                              problems.append("an entry in " + key + " cannot be read")
+                  expected = report.get(count_key)
+                  if not is_int(expected):
+                      problems.append("the report has no usable " + count_key + " count")
+                  elif expected != listed:
+                      problems.append(count_key + " count " + str(expected) + " does not match the " + str(listed) + " entries in " + key)
+              return found, problems
+
+
+          def is_transient(key, response, codes):
+              if key == "timeout_map":
+                  return True
+              status = response["status"]
+              code = status.get("code")
+              if is_int(code):
+                  return code in codes
+              return status.get("text") == "Timeout"
+
+
+          def describe(response):
+              status = response["status"]
+              text = clean(status.get("text") or "error")
+              details = clean(status.get("details") or "")
+              return text + ": " + details if details and details not in text else text
+
+
+          def summary_lines(total, transient, hard, notes):
+              lines = ["## Link check", ""]
+              lines.append(str(total) + " links checked, " + str(len(hard)) + " broken, " + str(len(transient)) + " unreachable for now (warnings).")
+              lines.append("")
+              for title, group in (("Broken links (fail the job)", hard), ("Unreachable for now (warnings, do not fail the job)", transient)):
+                  if not group:
+                      continue
+                  lines.append("### " + title)
+                  for source, response in group[:MAX_LISTED]:
+                      lines.append("- " + code_span(response["url"]) + " in " + code_span(source) + ": " + code_span(describe(response)))
+                  if len(group) > MAX_LISTED:
+                      lines.append("- and " + str(len(group) - MAX_LISTED) + " more")
+                  lines.append("")
+              if transient:
+                  lines.append("A warning is not a pass for hygiene: nobody could open these links in this run. Open them, and fix or remove any that stay down.")
+                  lines.append("")
+              for note in notes:
+                  lines.append("**" + clean(note) + "**")
+              return lines
+
+
+          def write_outputs(path, broken, unreachable):
+              if path:
+                  with open(path, "a", encoding="utf-8") as handle:
+                      handle.write("broken-links=" + str(broken) + "\nunreachable-links=" + str(unreachable) + "\n")
+
+
+          def run(report_path, exit_code, fail_on_error, fail_if_empty, transient_as_warnings, codes, summary_path, out, output_path=""):
+              level = "error" if fail_on_error else "warning"
+              try:
+                  with open(report_path, encoding="utf-8") as handle:
+                      report = json.load(handle)
+                  if not isinstance(report, dict):
+                      raise ValueError("the report is not a JSON object")
+              except (OSError, ValueError) as error:
+                  print(annotation(level, "Link check: cannot read lychee's report (" + str(error) + "); lychee exit code was " + str(exit_code) + "."), file=out)
+                  write_outputs(output_path, 0, 0)
+                  return 1 if fail_on_error else 0
+
+              found, problems = parse(report)
+              transient, hard = [], []
+              for key, source, response in found:
+                  (transient if is_transient(key, response, codes) else hard).append((source, response))
+              if not transient_as_warnings:
+                  hard, transient = hard + transient, []
+
+              notes = ["Link check: " + problem + "." for problem in problems]
+              failed = bool(fail_on_error and (problems or hard))
+              if fail_on_error and exit_code not in (0, 2):
+                  notes.append("lychee exited with code " + str(exit_code) + ", which is not a link result.")
+                  failed = True
+              if fail_on_error and exit_code == 2 and not hard and not transient and not problems:
+                  notes.append("lychee reported link failures but the report lists none.")
+                  failed = True
+              total = report.get("total")
+              empty = fail_if_empty and is_int(total) and total == 0
+              if empty:
+                  failed = True
+
+              def position(response):
+                  span = response.get("span")
+                  return span.get("line") if isinstance(span, dict) else None
+
+              for source, response in transient:
+                  print(annotation("warning", "Link unreachable for now, not counted as broken: " + response["url"] + " (" + describe(response) + ")", source, position(response)), file=out)
+              for source, response in hard:
+                  print(annotation(level, "Broken link: " + response["url"] + " (" + describe(response) + ")", source, position(response)), file=out)
+              for note in notes:
+                  print(annotation(level, note), file=out)
+              if empty:
+                  empty_note = "No links were found. This usually means the paths are wrong; set fail-if-empty to false if that is expected."
+                  print(annotation("error", empty_note), file=out)
+                  notes.append(empty_note)
+
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as handle:
+                      handle.write("\n".join(summary_lines(total if is_int(total) else 0, transient, hard, notes)) + "\n")
+              write_outputs(output_path, len(hard), len(transient))
+              return 1 if failed else 0
+
+
+          def parse_flag(value):
+              text = str(value).strip().lower()
+              if text in ("true", "1", "yes"):
+                  return True
+              if text in ("false", "0", "no"):
+                  return False
+              raise argparse.ArgumentTypeError("expected true or false, got " + repr(value))
+
+
+          def parse_codes(value):
+              try:
+                  return {int(part) for part in str(value).split(",") if part.strip()}
+              except ValueError:
+                  raise argparse.ArgumentTypeError("expected comma-separated status codes, got " + repr(value))
+
+
+          def main(argv=None):
+              parser = argparse.ArgumentParser(description="Decide the result of a lychee run from its JSON report.")
+              parser.add_argument("--report", required=True)
+              parser.add_argument("--exit-code", type=int, required=True)
+              parser.add_argument("--fail-on-error", type=parse_flag, default=True)
+              parser.add_argument("--fail-if-empty", type=parse_flag, default=True)
+              parser.add_argument("--transient-as-warnings", type=parse_flag, default=True)
+              parser.add_argument("--transient-codes", type=parse_codes, default={429, 502, 503, 504})
+              parser.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
+              parser.add_argument("--outputs", default=os.environ.get("GITHUB_OUTPUT", ""))
+              args = parser.parse_args(argv)
+              return run(args.report, args.exit_code, args.fail_on_error, args.fail_if_empty, args.transient_as_warnings,
+                         args.transient_codes, args.summary, sys.stdout, args.outputs)
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PYTHON
+          python3 -I "$RUNNER_TEMP/classify_lychee.py" --report "$RUNNER_TEMP/lychee/out.json" --exit-code "${EXIT_CODE:-99}" --fail-on-error "$FAIL_ON_ERROR" --fail-if-empty "$FAIL_IF_EMPTY" --transient-as-warnings "$TRANSIENT_AS_WARNINGS" --transient-codes "$TRANSIENT_CODES"

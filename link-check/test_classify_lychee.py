@@ -58,8 +58,14 @@ class RunCase(unittest.TestCase):
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write(data if isinstance(data, str) else json.dumps(data))
             out = io.StringIO()
+            self.outputs_path = os.path.join(folder, "outputs")
             code = c.run(path, exit_code, flags.get("fail_on_error", True), flags.get("fail_if_empty", True),
-                         flags.get("transient_as_warnings", True), flags.get("codes", DEFAULT_CODES), summary, out)
+                         flags.get("transient_as_warnings", True), flags.get("codes", DEFAULT_CODES), summary, out,
+                         self.outputs_path)
+            self.outputs = ""
+            if os.path.exists(self.outputs_path):
+                with open(self.outputs_path, encoding="utf-8") as handle:
+                    self.outputs = handle.read()
             text = ""
             if os.path.exists(summary):
                 with open(summary, encoding="utf-8") as handle:
@@ -105,6 +111,20 @@ class RealReports(RunCase):
         data["error_map"], data["errors"] = {}, 0
         code, out, _ = self.run_check(data, 0)
         self.assertEqual((code, out), (0, ""))
+
+
+class JobOutputs(RunCase):
+    def test_counts_of_broken_and_unreachable_links(self):
+        self.run_check(real("mixed"), 2)
+        self.assertEqual(self.outputs, "broken-links=1\nunreachable-links=1\n")
+        self.run_check(real("nist"), 2)
+        self.assertEqual(self.outputs, "broken-links=0\nunreachable-links=1\n")
+        self.run_check(real("http404"), 2, fail_on_error=False)
+        self.assertEqual(self.outputs, "broken-links=1\nunreachable-links=0\n")
+
+    def test_switching_the_warnings_off_counts_them_as_broken(self):
+        self.run_check(real("nist"), 2, transient_as_warnings=False)
+        self.assertEqual(self.outputs, "broken-links=1\nunreachable-links=0\n")
 
 
 class WhichStatusesWarn(RunCase):
@@ -335,6 +355,12 @@ class TheWorkflowFile(unittest.TestCase):
                            ("TRANSIENT_AS_WARNINGS", "inputs.transient-errors-as-warnings"),
                            ("TRANSIENT_CODES", "inputs.transient-status-codes"), ("EXIT_CODE", "steps.lychee.outputs.exit_code")):
             self.assertIn(f"{env}: ${{{{ {value} }}}}", self.text)
+
+    def test_the_outputs_are_wired_from_the_deciding_step_to_the_caller(self):
+        self.assertIn("id: decide", self.text)
+        for name in ("broken-links", "unreachable-links"):
+            self.assertIn(f"value: ${{{{ jobs.link-check.outputs.{name} }}}}", self.text)
+            self.assertIn(f"{name}: ${{{{ steps.decide.outputs.{name} }}}}", self.text)
 
     def test_the_default_status_set(self):
         self.assertRegex(self.text, r'transient-status-codes:\n(?:.*\n)*?        default: "429,502,503,504"\n')

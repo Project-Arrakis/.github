@@ -1,7 +1,8 @@
 name: Link check tests
 
-# Unit tests of link-check/classify_lychee.py (which link results fail the job and which only warn), and one run of the
-# reusable workflow itself on fixtures that have only working internal links.
+# Tests of the script inside reusable-link-check.yml (which link results fail the job and which only warn), run against real
+# lychee reports; one run of the reusable workflow on working links (must pass) and one on a deliberately broken link (the
+# broken link must be counted; see the note on that job).
 
 on:
   pull_request:
@@ -36,4 +37,29 @@ jobs:
     uses: ./.github/workflows/reusable-link-check.yml
     with:
       paths: "link-check/fixtures/good/*.md"
-      tools-ref: ${{ github.sha }}
+
+  # GitHub does not let a job that calls a reusable workflow carry continue-on-error, so a call that is meant to fail would
+  # leave this workflow red for good. The call below therefore runs in report-only mode (fail-on-error false): the job
+  # passes, but the broken internal link must be counted in the workflow's outputs. That the same link fails the job in the
+  # default mode is covered by the unit tests (real lychee reports) and by the canary run recorded in the pull request.
+  workflow-on-bad-link:
+    name: reusable workflow on a broken link
+    uses: ./.github/workflows/reusable-link-check.yml
+    with:
+      paths: "link-check/fixtures/bad/*.md"
+      fail-on-error: false
+
+  bad-link-was-counted:
+    name: the broken link was counted
+    needs: workflow-on-bad-link
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.workflow-on-bad-link.result }}
+          BROKEN: ${{ needs.workflow-on-bad-link.outputs.broken-links }}
+          UNREACHABLE: ${{ needs.workflow-on-bad-link.outputs.unreachable-links }}
+        run: |
+          echo "result=$RESULT broken=$BROKEN unreachable=$UNREACHABLE"
+          [ "$RESULT" = "success" ] && [ "$BROKEN" = "1" ] && [ "$UNREACHABLE" = "0" ]
