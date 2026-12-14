@@ -60,4 +60,4 @@ this file, or making the repository private, breaks every caller until each one 
 
 `python3 -I link-check/test_classify_lychee.py` (also run by `link-check-test.yml`). The reports in `fixtures/reports` are real lychee
 v0.24.2 output captured on GitHub's runners from one-file runs: a 503 (httpbin and the NIST page that started this), a timeout (an
-address that never answers), a 404, a missing internal file, and a 503 next to a missing file. Re-capture them when lychee is upgraded.
+address that never answers; its host name was replaced by a placeholder before committing), a 404, a missing internal file, and a 503 next to a missing file. Re-capture them when lychee is upgraded.

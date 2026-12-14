@@ -15,7 +15,7 @@
   "timeout_map": {
     "link-check/fixtures/scratch/timeout/a.md": [
       {
-        "url": "http://10.255.255.1/",
+        "url": "http://never-answers.example/",
         "status": {
           "text": "Timeout",
           "details": "Request timed out"
