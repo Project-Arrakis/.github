@@ -1,27 +1,52 @@
+"""Tests of the classifier that reusable-link-check.yml writes out and runs.
+
+The classifier lives only inside the workflow (so pinning the workflow pins it); these tests pull that exact text out of the
+workflow file and run it, so they test what ships. The reports in link-check/fixtures/reports are real lychee v0.24.2 output,
+captured from real runs on GitHub's runners (see the README there), not hand-written shapes.
+"""
+
+import copy
 import io
 import json
 import os
-import sys
+import re
 import tempfile
+import textwrap
+import types
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import classify_lychee as c
+HERE = os.path.dirname(os.path.abspath(__file__))
+WORKFLOW = os.path.join(HERE, "..", ".github", "workflows", "reusable-link-check.yml")
+REPORTS = os.path.join(HERE, "fixtures", "reports")
 
 
-def resp(url, text, code=None, line=3):
-    status = {"text": text}
-    if code is not None:
-        status["code"] = code
-    return {"url": url, "status": status, "span": {"line": line, "column": 1}}
+def workflow_text():
+    with open(WORKFLOW, encoding="utf-8") as handle:
+        return handle.read()
 
 
-def report(errors=(), timeouts=(), total=10):
-    return {
-        "total": total,
-        "error_map": {"docs/a.md": list(errors)} if errors else {},
-        "timeout_map": {"docs/a.md": list(timeouts)} if timeouts else {},
-    }
+def load_classifier():
+    match = re.search(r"<<'PYTHON'\n(.*?)\n[ ]*PYTHON\n", workflow_text(), re.S)
+    if not match:
+        raise AssertionError("the workflow has no classifier between <<'PYTHON' and PYTHON")
+    module = types.ModuleType("classify_lychee")
+    module.__file__ = "classify_lychee.py (from reusable-link-check.yml)"
+    exec(compile(textwrap.dedent(match.group(1)) + "\n", module.__file__, "exec"), module.__dict__)
+    return module
+
+
+c = load_classifier()
+DEFAULT_CODES = {429, 502, 503, 504}
+
+
+def real(name):
+    with open(os.path.join(REPORTS, name + ".json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def only_error(report):
+    (source, entries), = report["error_map"].items()
+    return source, entries[0]
 
 
 class RunCase(unittest.TestCase):
@@ -34,7 +59,7 @@ class RunCase(unittest.TestCase):
                     handle.write(data if isinstance(data, str) else json.dumps(data))
             out = io.StringIO()
             code = c.run(path, exit_code, flags.get("fail_on_error", True), flags.get("fail_if_empty", True),
-                         flags.get("transient_as_warnings", True), summary, out)
+                         flags.get("transient_as_warnings", True), flags.get("codes", DEFAULT_CODES), summary, out)
             text = ""
             if os.path.exists(summary):
                 with open(summary, encoding="utf-8") as handle:
@@ -42,111 +67,277 @@ class RunCase(unittest.TestCase):
             return code, out.getvalue(), text
 
 
-class Classification(RunCase):
-    def test_clean_run_passes(self):
-        code, out, _ = self.run_check(report(), 0)
-        self.assertEqual((code, out), (0, ""))
-
-    def test_503_is_a_warning_and_the_job_passes(self):
-        data = report(errors=[resp("https://csrc.nist.gov/x", "503 Service Unavailable", 503)])
-        code, out, summary = self.run_check(data, 2)
+class RealReports(RunCase):
+    def test_the_nist_503_warns_and_the_job_passes(self):
+        code, out, summary = self.run_check(real("nist"), 2)
         self.assertEqual(code, 0)
-        self.assertIn("::warning file=docs/a.md,line=3::", out)
+        self.assertIn("::warning file=link-check/fixtures/scratch/nist/a.md,line=2::", out)
         self.assertNotIn("::error", out)
         self.assertIn("1 unreachable for now", summary)
 
-    def test_every_5xx_and_429_are_warnings(self):
-        for status in (500, 502, 503, 504, 429, 599):
-            with self.subTest(status=status):
-                code, _, _ = self.run_check(report(errors=[resp("https://x.test/", "err", status)]), 2)
-                self.assertEqual(code, 0)
+    def test_another_503_warns_and_passes(self):
+        self.assertEqual(self.run_check(real("http503"), 2)[0], 0)
 
-    def test_timeout_is_a_warning(self):
-        data = report(timeouts=[{"url": "https://slow.test/", "status": {"text": "Timeout", "details": "Request timed out"}, "span": {"line": 9}}])
-        code, out, _ = self.run_check(data, 2)
+    def test_a_timeout_warns_and_passes(self):
+        code, out, _ = self.run_check(real("timeout"), 2)
         self.assertEqual(code, 0)
         self.assertIn("Timeout", out)
 
-    def test_404_fails(self):
-        code, out, summary = self.run_check(report(errors=[resp("https://x.test/gone", "404 Not Found", 404)]), 2)
+    def test_a_404_fails(self):
+        code, out, summary = self.run_check(real("http404"), 2)
         self.assertEqual(code, 1)
-        self.assertIn("::error file=docs/a.md,line=3::Broken link: https://x.test/gone", out)
+        self.assertIn("::error file=", out)
         self.assertIn("1 broken", summary)
 
-    def test_other_4xx_fail(self):
-        for status in (400, 401, 403, 410, 451):
-            with self.subTest(status=status):
-                code, _, _ = self.run_check(report(errors=[resp("https://x.test/", "err", status)]), 2)
-                self.assertEqual(code, 1)
-
     def test_a_missing_internal_file_fails(self):
-        code, _, _ = self.run_check(report(errors=[resp("file:///repo/docs/gone.md", "Cannot find file")]), 2)
+        code, out, _ = self.run_check(real("missing-file"), 2)
         self.assertEqual(code, 1)
+        self.assertIn("Broken link:", out)
 
-    def test_a_link_with_no_status_code_fails(self):
-        code, _, _ = self.run_check(report(errors=[resp("https://nodomain.invalid/", "Network error")]), 2)
-        self.assertEqual(code, 1)
-
-    def test_a_real_break_next_to_a_warning_still_fails(self):
-        data = report(errors=[resp("https://csrc.nist.gov/x", "503", 503), resp("./gone.md", "Cannot find file")])
-        code, out, _ = self.run_check(data, 2)
+    def test_a_503_next_to_a_missing_file_fails_and_lists_both(self):
+        code, out, _ = self.run_check(real("mixed"), 2)
         self.assertEqual(code, 1)
         self.assertIn("::warning", out)
         self.assertIn("::error", out)
 
+    def test_a_clean_report_passes(self):
+        data = real("http503")
+        data["error_map"], data["errors"] = {}, 0
+        code, out, _ = self.run_check(data, 0)
+        self.assertEqual((code, out), (0, ""))
+
+
+class WhichStatusesWarn(RunCase):
+    def with_code(self, code, base="http503"):
+        data = real(base)
+        _, entry = only_error(data)
+        entry["status"]["code"] = code
+        return data
+
+    def test_the_default_set_warns(self):
+        for code in (429, 502, 503, 504):
+            with self.subTest(code=code):
+                self.assertEqual(self.run_check(self.with_code(code), 2)[0], 0)
+
+    def test_dead_origins_and_server_bugs_stay_hard(self):
+        for code in (500, 501, 505, 507, 508, 511, 520, 521, 522, 523, 524, 530, 599):
+            with self.subTest(code=code):
+                self.assertEqual(self.run_check(self.with_code(code), 2)[0], 1)
+
+    def test_client_errors_fail(self):
+        for code in (400, 401, 403, 404, 410, 451):
+            with self.subTest(code=code):
+                self.assertEqual(self.run_check(self.with_code(code), 2)[0], 1)
+
+    def test_the_set_is_an_input(self):
+        self.assertEqual(self.run_check(self.with_code(500), 2, codes={500, 503})[0], 0)
+        self.assertEqual(self.run_check(self.with_code(429), 2, codes={503})[0], 1)
+
+    def test_a_status_code_that_is_a_string_is_hard(self):
+        self.assertEqual(self.run_check(self.with_code("503"), 2)[0], 1)
+
+    def test_a_boolean_status_code_is_hard(self):
+        self.assertEqual(self.run_check(self.with_code(True), 2)[0], 1)
+
+    def test_a_timeout_inside_error_map_warns(self):
+        data = real("timeout")
+        (source, entries), = data["timeout_map"].items()
+        data["timeout_map"], data["timeouts"] = {}, 0
+        data["error_map"], data["errors"] = {source: entries}, 1
+        self.assertEqual(self.run_check(data, 2)[0], 0)
+
     def test_switching_the_warnings_off_makes_them_fail(self):
-        code, _, _ = self.run_check(report(errors=[resp("https://x.test/", "503", 503)]), 2, transient_as_warnings=False)
+        self.assertEqual(self.run_check(real("nist"), 2, transient_as_warnings=False)[0], 1)
+        self.assertEqual(self.run_check(real("timeout"), 2, transient_as_warnings=False)[0], 1)
+
+    def test_a_warning_is_not_called_a_pass_in_the_summary(self):
+        _, _, summary = self.run_check(real("nist"), 2)
+        self.assertIn("not a pass", summary)
+
+
+class NothingHidesBehindAWarning(RunCase):
+    def test_a_hard_error_under_a_key_the_script_does_not_read_fails(self):
+        data = real("timeout")
+        data["errors"] = 1
+        data["fail_map"] = {"docs/a.md": [{"url": "https://x.test/gone", "status": {"text": "404 Not Found", "code": 404}}]}
+        code, out, _ = self.run_check(data, 2)
         self.assertEqual(code, 1)
+        self.assertIn("does not match", out)
 
-    def test_report_only_mode_never_fails_on_links(self):
-        data = report(errors=[resp("https://x.test/gone", "404", 404)])
-        code, out, _ = self.run_check(data, 2, fail_on_error=False)
-        self.assertEqual(code, 0)
-        self.assertIn("::warning", out)
-        self.assertNotIn("::error", out)
+    def test_counts_that_do_not_match_the_entries_fail(self):
+        data = real("nist")
+        data["errors"] = 3
+        self.assertEqual(self.run_check(data, 2)[0], 1)
+        data = real("timeout")
+        data["timeouts"] = 2
+        self.assertEqual(self.run_check(data, 2)[0], 1)
 
+    def test_a_transient_entry_next_to_one_that_cannot_be_read_fails(self):
+        data = real("nist")
+        source, entry = only_error(data)
+        data["error_map"][source] = [entry, "not an object"]
+        data["errors"] = 2
+        self.assertEqual(self.run_check(data, 2)[0], 1)
 
-class FailClosed(RunCase):
-    def test_missing_report_fails(self):
-        code, out, _ = self.run_check(None, 0)
-        self.assertEqual(code, 1)
-        self.assertIn("cannot read", out)
+    def test_an_entry_that_is_not_an_object_fails_even_when_counts_agree(self):
+        data = real("nist")
+        source, _ = only_error(data)
+        data["error_map"][source] = ["not an object"]
+        self.assertEqual(self.run_check(data, 2)[0], 1)
 
-    def test_unreadable_report_fails(self):
+    def test_an_entry_without_a_status_object_fails(self):
+        data = real("nist")
+        _, entry = only_error(data)
+        entry["status"] = "503"
+        self.assertEqual(self.run_check(data, 2)[0], 1)
+
+    def test_error_map_missing_or_not_a_dict_fails(self):
+        for value in ("missing", [], "x", None):
+            with self.subTest(value=value):
+                data = real("nist")
+                if value == "missing":
+                    del data["error_map"]
+                else:
+                    data["error_map"] = value
+                self.assertEqual(self.run_check(data, 2)[0], 1)
+
+    def test_timeout_map_missing_fails(self):
+        data = real("nist")
+        del data["timeout_map"]
+        self.assertEqual(self.run_check(data, 2)[0], 1)
+
+    def test_a_source_whose_list_is_not_a_list_fails(self):
+        data = real("nist")
+        source, _ = only_error(data)
+        data["error_map"][source] = {"url": "https://x.test/"}
+        self.assertEqual(self.run_check(data, 2)[0], 1)
+
+    def test_exit_2_that_the_report_does_not_explain_fails(self):
+        data = real("nist")
+        data["error_map"], data["errors"] = {}, 0
+        self.assertEqual(self.run_check(data, 2)[0], 1)
+
+    def test_lychee_exit_codes_that_are_not_link_results_fail(self):
+        for exit_code in (1, 3, 101, 137, 99):
+            with self.subTest(exit_code=exit_code):
+                self.assertEqual(self.run_check(real("http503"), exit_code)[0], 1)
+
+    def test_total_missing_or_wrong_type_fails(self):
+        data = real("nist")
+        del data["total"]
+        self.assertEqual(self.run_check(data, 2)[0], 1)
+        data = real("nist")
+        data["total"] = "2"
+        self.assertEqual(self.run_check(data, 2)[0], 1)
+
+    def test_no_links_fails_unless_allowed(self):
+        data = real("http503")
+        data["error_map"], data["errors"], data["total"] = {}, 0, 0
+        self.assertEqual(self.run_check(data, 0)[0], 1)
+        self.assertEqual(self.run_check(data, 0, fail_if_empty=False)[0], 0)
+
+    def test_a_missing_or_unreadable_report_fails(self):
+        self.assertEqual(self.run_check(None, 0)[0], 1)
         self.assertEqual(self.run_check("not json", 0)[0], 1)
         self.assertEqual(self.run_check("[1, 2]", 0)[0], 1)
 
-    def test_a_lychee_crash_fails_even_with_an_empty_report(self):
-        for exit_code in (1, 3, 101, 137):
-            with self.subTest(exit_code=exit_code):
-                self.assertEqual(self.run_check(report(), exit_code)[0], 1)
 
-    def test_exit_2_that_the_report_does_not_explain_fails(self):
-        self.assertEqual(self.run_check(report(), 2)[0], 1)
+class ReportOnlyMode(RunCase):
+    """fail-on-error: false means report only: a red job is never caused by a link or by lychee, only by an empty run."""
 
-    def test_no_links_fails_unless_allowed(self):
-        self.assertEqual(self.run_check(report(total=0), 0)[0], 1)
-        self.assertEqual(self.run_check(report(total=0), 0, fail_if_empty=False)[0], 0)
+    def test_a_404_only_warns(self):
+        code, out, _ = self.run_check(real("http404"), 2, fail_on_error=False)
+        self.assertEqual(code, 0)
+        self.assertNotIn("::error", out)
+
+    def test_a_missing_report_only_warns(self):
+        code, out, _ = self.run_check(None, 0, fail_on_error=False)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::", out)
+        self.assertNotIn("::error", out)
+
+    def test_a_lychee_crash_only_warns(self):
+        code, out, _ = self.run_check(real("http503"), 101, fail_on_error=False)
+        self.assertEqual(code, 0)
+        self.assertNotIn("::error", out)
+
+    def test_an_empty_run_still_fails_when_asked(self):
+        data = real("http503")
+        data["error_map"], data["errors"], data["total"] = {}, 0, 0
+        self.assertEqual(self.run_check(data, 0, fail_on_error=False)[0], 1)
 
 
 class Escaping(RunCase):
+    def test_a_source_with_a_comma_line_or_colons_cannot_add_properties(self):
+        data = real("nist")
+        source, _ = only_error(data)
+        data["error_map"] = {"docs/a,line=99::b.md": data["error_map"][source]}
+        code, out, _ = self.run_check(data, 2)
+        self.assertEqual(code, 0)
+        line = [l for l in out.splitlines() if l.startswith("::warning")][0]
+        self.assertRegex(line, r"^::warning file=docs/a%2Cline=99%3A%3Ab\.md,line=2::")
+        self.assertEqual(line.count("line="), 2)
+
     def test_a_url_cannot_inject_a_workflow_command(self):
-        evil = "https://x.test/\n::error::forged"
-        code, out, summary = self.run_check(report(errors=[resp(evil, "404", 404)]), 2)
+        data = real("http404")
+        _, entry = only_error(data)
+        entry["url"] = "https://x.test/\n::error::forged"
+        code, out, summary = self.run_check(data, 2)
         self.assertEqual(code, 1)
-        self.assertEqual([line for line in out.splitlines() if not line.startswith("::error file=")], [])
+        self.assertEqual([l for l in out.splitlines() if not l.startswith("::error file=")], [])
         self.assertNotIn("\n::error::forged", summary)
 
+    def test_echoed_status_text_cannot_become_markdown(self):
+        data = real("http404")
+        _, entry = only_error(data)
+        entry["status"]["text"] = "404 [click](https://evil.test) `tick`"
+        _, _, summary = self.run_check(data, 2)
+        self.assertIn("`404 [click](https://evil.test) %60tick%60`", summary)
+
     def test_summary_lists_are_capped(self):
-        many = [resp(f"https://x.test/{n}", "404", 404) for n in range(c.MAX_LISTED + 5)]
-        _, _, summary = self.run_check(report(errors=many), 2)
+        data = real("http404")
+        source, entry = only_error(data)
+        many = [copy.deepcopy(entry) for _ in range(c.MAX_LISTED + 5)]
+        data["error_map"][source], data["errors"] = many, len(many)
+        _, _, summary = self.run_check(data, 2)
         self.assertIn("and 5 more", summary)
 
 
-class Cli(unittest.TestCase):
-    def test_a_bad_flag_value_is_refused(self):
-        with self.assertRaises(SystemExit):
-            c.main(["--report", "x", "--exit-code", "0", "--fail-on-error", "maybe"])
+class TheWorkflowFile(unittest.TestCase):
+    """Static checks on the wiring that unit tests of the script cannot see."""
+
+    def setUp(self):
+        self.text = workflow_text()
+
+    def test_every_action_is_pinned_to_a_full_commit(self):
+        uses = re.findall(r"^\s*(?:-\s+)?uses:\s*(\S+)", self.text, re.M)
+        self.assertTrue(uses)
+        for ref in uses:
+            self.assertRegex(ref, r"@[0-9a-f]{40}$", ref)
+
+    def test_nothing_is_read_from_another_ref_of_this_repository(self):
+        self.assertNotIn("repository:", self.text)
+        self.assertNotIn("tools-ref", self.text)
+
+    def test_the_job_has_least_permissions_and_a_time_limit(self):
+        self.assertRegex(self.text, r"\n    permissions:\n      contents: read\n")
+        self.assertRegex(self.text, r"\n    timeout-minutes: \d+\n")
+
+    def test_lychee_writes_json_under_the_runner_temp_folder_and_never_fails_the_step_itself(self):
+        self.assertIn("format: json", self.text)
+        self.assertIn("output: ${{ runner.temp }}/lychee/out.json", self.text)
+        self.assertRegex(self.text, r"\n          fail: false\n")
+        self.assertRegex(self.text, r"\n          failIfEmpty: false\n")
+        self.assertIn("lycheeVersion: v0.24.2", self.text)
+
+    def test_the_inputs_reach_the_classifier(self):
+        for env, value in (("FAIL_ON_ERROR", "inputs.fail-on-error"), ("FAIL_IF_EMPTY", "inputs.fail-if-empty"),
+                           ("TRANSIENT_AS_WARNINGS", "inputs.transient-errors-as-warnings"),
+                           ("TRANSIENT_CODES", "inputs.transient-status-codes"), ("EXIT_CODE", "steps.lychee.outputs.exit_code")):
+            self.assertIn(f"{env}: ${{{{ {value} }}}}", self.text)
+
+    def test_the_default_status_set(self):
+        self.assertRegex(self.text, r'transient-status-codes:\n(?:.*\n)*?        default: "429,502,503,504"\n')
 
 
 if __name__ == "__main__":

@@ -1,0 +1,42 @@
+{
+  "total": 2,
+  "unique": 2,
+  "successful": 1,
+  "unknown": 0,
+  "unsupported": 0,
+  "timeouts": 0,
+  "redirects": 0,
+  "remaps": 0,
+  "excludes": 0,
+  "errors": 1,
+  "cached": 0,
+  "success_map": {},
+  "error_map": {
+    "link-check/fixtures/scratch/http503/a.md": [
+      {
+        "url": "https://httpbin.org/status/503",
+        "status": {
+          "text": "Rejected status code: 503 Service Unavailable",
+          "code": 503
+        },
+        "span": {
+          "line": 2,
+          "column": 1
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 227200123
+        }
+      }
+    ]
+  },
+  "timeout_map": {},
+  "suggestion_map": {},
+  "redirect_map": {},
+  "excluded_map": {},
+  "duration": {
+    "secs": 0,
+    "nanos": 227672210
+  },
+  "detailed_stats": false
+}
