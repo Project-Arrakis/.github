@@ -1,0 +1,39 @@
+name: Link check tests
+
+# Unit tests of link-check/classify_lychee.py (which link results fail the job and which only warn), and one run of the
+# reusable workflow itself on fixtures that have only working internal links.
+
+on:
+  pull_request:
+    paths:
+      - "link-check/**"
+      - ".github/workflows/reusable-link-check.yml"
+      - ".github/workflows/link-check-test.yml"
+  push:
+    branches: [main]
+    paths:
+      - "link-check/**"
+      - ".github/workflows/reusable-link-check.yml"
+      - ".github/workflows/link-check-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: link-check classifier tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the tests
+        run: python3 -I link-check/test_classify_lychee.py
+
+  workflow-on-good-links:
+    name: reusable workflow on working links
+    uses: ./.github/workflows/reusable-link-check.yml
+    with:
+      paths: "link-check/fixtures/good/*.md"
+      tools-ref: ${{ github.sha }}
