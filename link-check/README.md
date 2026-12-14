@@ -54,8 +54,8 @@ false makes the transient results fail as before), `transient-status-codes` (def
 the job, so only 408, 429 and 5xx codes are accepted, and the list is checked as one whole string, newlines included) and
 `timeout-minutes` (default 20). Outputs: `broken-links` and `unreachable-links`, the two counts.
 
-**Behaviour change: time.** Before this change a link that never answered cost about a minute and the job had GitHub's six-hour
-limit. Now such a link takes about two minutes and the job is cancelled after `timeout-minutes` (20), also in report-only mode, so a
+**Behaviour change: time.** Before this change lychee retried three times one second apart, so a link that never answered cost less, and
+the job had GitHub's six-hour limit. Now such a link takes about two minutes (measured: 125 seconds) and the job is cancelled after `timeout-minutes` (20), also in report-only mode, so a
 caller with many slow dead links on one host may need a larger value.
 
 lychee retries 5xx, 408, 429 and timeouts (four retries, five seconds apart here; each request times out after 20 seconds, so one link
