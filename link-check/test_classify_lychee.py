@@ -10,6 +10,8 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import textwrap
 import types
@@ -323,6 +325,241 @@ class Escaping(RunCase):
         self.assertIn("and 5 more", summary)
 
 
+COUNTERS = ("successful", "unknown", "unsupported", "timeouts", "excludes", "errors")
+ALL_REPORTS = ("dup503", "dupmissing", "http404", "http503", "mixed", "misc", "missing-file", "nist",
+               "redirect404", "sameline", "timeout")
+
+
+class Counters(RunCase):
+    """lychee's own counters. Read from lychee v0.24.2 (lychee-bin/src/formatters/stats/response.rs): every response
+    increments `total` and exactly one of successful, unknown, unsupported, timeouts, excludes, errors (`cached` is an overlay
+    for answers read from an on-disk cache and `redirects` counts redirected links; neither is a status class). Exit code 2
+    (a link check failure) is chosen when errors or timeouts is not zero (check.rs). Unknown statuses come only from mail
+    addresses (UnknownMailStatus) and are not reachable with the flags this workflow passes, so any is unexpected."""
+
+    def test_the_counter_identity_holds_on_every_real_report(self):
+        for name in ALL_REPORTS:
+            with self.subTest(name=name):
+                data = real(name)
+                self.assertEqual(data["total"], sum(data[k] for k in COUNTERS))
+
+    def test_a_failure_that_sits_in_no_map_cannot_be_explained_by_a_warning(self):
+        # the reviewer's example: total 3, successful 1, errors 1, unknown 1, timeouts 0; one 503 in error_map; exit 2
+        data = real("http503")
+        data.update(total=3, successful=1, unknown=1, errors=1, timeouts=0)
+        code, out, _ = self.run_check(data, 2)
+        self.assertEqual(code, 1)
+        self.assertIn("unknown status", out)
+
+    def test_counters_that_do_not_add_up_to_total_fail(self):
+        data = real("nist")
+        data["total"] = 3
+        code, out, _ = self.run_check(data, 2)
+        self.assertEqual(code, 1)
+        self.assertIn("do not add up", out)
+        data = real("nist")
+        data["successful"] = 2
+        self.assertEqual(self.run_check(data, 2)[0], 1)
+
+    def test_a_failure_counted_but_in_no_map_fails(self):
+        # total 3 adds up (successful 1, errors 1, timeouts 1) but the timeout is in no map and the 503 is
+        data = real("nist")
+        data.update(total=3, timeouts=1)
+        self.assertEqual(self.run_check(data, 2)[0], 1)
+
+    def test_a_missing_or_malformed_counter_fails(self):
+        for counter in COUNTERS + ("total",):
+            for bad in ("missing", "1", True, -1, 1.5, None):
+                with self.subTest(counter=counter, bad=bad):
+                    data = real("nist")
+                    if bad == "missing":
+                        del data[counter]
+                    else:
+                        data[counter] = bad
+                    self.assertEqual(self.run_check(data, 2)[0], 1)
+
+    def test_unknown_statuses_fail_but_only_warn_in_report_only_mode(self):
+        data = real("misc")
+        data.update(unknown=1, excludes=3)
+        self.assertEqual(self.run_check(data, 0)[0], 1)
+        self.assertEqual(self.run_check(data, 0, fail_on_error=False)[0], 0)
+
+    def test_exit_codes_that_contradict_the_counters_fail(self):
+        self.assertEqual(self.run_check(real("nist"), 0)[0], 1)  # failures counted, lychee says success
+        data = real("misc")
+        self.assertEqual(self.run_check(data, 2)[0], 1)  # lychee says failure, nothing counted
+        self.assertEqual(self.run_check(data, 0)[0], 0)
+
+    def test_excluded_and_unsupported_links_are_benign(self):
+        code, out, summary = self.run_check(real("misc"), 0)
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("0 broken, 0 unreachable", summary)
+
+    def test_the_same_503_linked_from_two_files_warns_twice_and_passes(self):
+        code, out, _ = self.run_check(real("dup503"), 2)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("::warning"), 2)
+        self.assertEqual(self.outputs, "broken-links=0\nunreachable-links=2\n")
+
+    def test_the_same_missing_file_linked_from_two_files_fails_twice(self):
+        code, out, _ = self.run_check(real("dupmissing"), 2)
+        self.assertEqual(code, 1)
+        self.assertEqual(out.count("::error"), 2)
+
+    def test_repeats_in_one_file_and_on_one_line_are_each_counted(self):
+        code, out, _ = self.run_check(real("sameline"), 2)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.outputs, "broken-links=2\nunreachable-links=3\n")
+
+    def test_a_redirect_chain_ending_in_404_fails(self):
+        code, out, _ = self.run_check(real("redirect404"), 2)
+        self.assertEqual(code, 1)
+        self.assertIn("404", out)
+        self.assertEqual(self.outputs, "broken-links=1\nunreachable-links=0\n")
+
+    def test_a_source_in_a_note_is_a_code_span(self):
+        data = real("nist")
+        source, _ = only_error(data)
+        data["error_map"]["docs/`x`.md"] = {"url": "https://x.test/"}
+        data["errors"] = 2
+        data["total"] = 3
+        data["successful"] = 1
+        _, _, summary = self.run_check(data, 2)
+        self.assertIn("has an entry for `docs/%60x%60.md` that is not a list", summary)
+
+
+def shell_available():
+    bash = shutil.which("bash")
+    if not bash or not shutil.which("python3"):
+        return False
+    probe = subprocess.run([bash, "-c", "command -v python3"], capture_output=True, text=True)
+    return probe.returncode == 0
+
+
+def run_block(step_name):
+    """The text GitHub would run for the named step (its `run: |` block, dedented)."""
+    lines = workflow_text().split("\n")
+    start = next(i for i, line in enumerate(lines) if line.strip() == "- name: " + step_name)
+    begin = next(i for i in range(start, len(lines)) if lines[i].strip() == "run: |") + 1
+    block = []
+    for line in lines[begin:]:
+        if line.strip() and not line.startswith("          "):
+            break
+        block.append(line)
+    return textwrap.dedent("\n".join(block)) + "\n"
+
+
+@unittest.skipUnless(shell_available(), "needs bash and python3")
+class TheDecideStepAsGithubRunsIt(unittest.TestCase):
+    """Runs the whole `run:` block of the step under bash -e with the environment the workflow gives it, so the heredoc, the
+    command line, the flag parsing and the arguments passed are all exercised, not only the script's functions."""
+
+    def decide(self, report, exit_code, script=None, **env):
+        with tempfile.TemporaryDirectory() as folder:
+            temp = os.path.join(folder, "runner-temp").replace("\\", "/")
+            os.makedirs(temp + "/lychee")
+            if report is not None:
+                text = report if isinstance(report, str) else json.dumps(report)
+                with open(temp + "/lychee/out.json", "w", encoding="utf-8") as handle:
+                    handle.write(text)
+            variables = dict(os.environ, RUNNER_TEMP=temp, GITHUB_STEP_SUMMARY=temp + "/summary.md",
+                             GITHUB_OUTPUT=temp + "/outputs", EXIT_CODE=str(exit_code), FAIL_ON_ERROR="true",
+                             FAIL_IF_EMPTY="true", TRANSIENT_AS_WARNINGS="true", TRANSIENT_CODES="429,502,503,504")
+            variables.update(env)
+            path = os.path.join(folder, "step.sh")
+            with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(script if script is not None else run_block("Decide the result"))
+            done = subprocess.run([shutil.which("bash"), "-e", path.replace("\\", "/")], env=variables, capture_output=True, text=True)
+            outputs = ""
+            if os.path.exists(temp + "/outputs"):
+                with open(temp + "/outputs", encoding="utf-8") as handle:
+                    outputs = handle.read()
+            return done.returncode, done.stdout, outputs
+
+    def test_failing_reports_fail_the_step(self):
+        for name in ("http404", "mixed", "missing-file", "dupmissing", "redirect404", "sameline"):
+            with self.subTest(name=name):
+                self.assertEqual(self.decide(real(name), 2)[0], 1)
+
+    def test_warning_only_reports_pass_the_step(self):
+        for name in ("nist", "timeout", "http503", "dup503"):
+            with self.subTest(name=name):
+                code, out, _ = self.decide(real(name), 2)
+                self.assertEqual(code, 0)
+                self.assertIn("::warning", out)
+
+    def test_a_clean_run_with_excluded_links_passes(self):
+        self.assertEqual(self.decide(real("misc"), 0)[0], 0)
+
+    def test_report_only_mode_does_not_fail_on_a_broken_link(self):
+        code, out, outputs = self.decide(real("http404"), 2, FAIL_ON_ERROR="false")
+        self.assertEqual(code, 0)
+        self.assertNotIn("::error", out)
+        self.assertEqual(outputs, "broken-links=1\nunreachable-links=0\n")
+
+    def test_an_unreadable_or_missing_report_fails_the_step(self):
+        self.assertEqual(self.decide("not json", 0)[0], 1)
+        self.assertEqual(self.decide(None, 0)[0], 1)
+        self.assertEqual(self.decide(None, 0, FAIL_ON_ERROR="false")[0], 0)
+
+    def test_an_empty_exit_code_counts_as_a_failure(self):
+        self.assertEqual(self.decide(real("nist"), "")[0], 1)
+
+    def test_the_inputs_reach_the_script(self):
+        self.assertEqual(self.decide(real("nist"), 2, TRANSIENT_AS_WARNINGS="false")[0], 1)
+        self.assertEqual(self.decide(real("nist"), 2, TRANSIENT_CODES="429")[0], 1)
+        self.assertEqual(self.decide(real("http404"), 2, TRANSIENT_CODES="404,429")[0], 0)
+        empty = real("http503")
+        empty.update(total=0, successful=0, errors=0, error_map={})
+        self.assertEqual(self.decide(empty, 0)[0], 1)
+        self.assertEqual(self.decide(empty, 0, FAIL_IF_EMPTY="false")[0], 0)
+        self.assertEqual(self.decide(real("nist"), 2, TRANSIENT_CODES="abc")[0], 2)
+        self.assertEqual(self.decide(real("nist"), 2, FAIL_ON_ERROR="maybe")[0], 2)
+
+    def test_a_mutated_command_line_is_caught(self):
+        """Each mutation below must change an outcome that the tests above assert; otherwise a wrong command line could ship."""
+        original = run_block("Decide the result")
+        mutations = (
+            ('--fail-on-error "$FAIL_ON_ERROR"', "--fail-on-error false", "http404", 2, {}, 1),
+            ('--fail-if-empty "$FAIL_IF_EMPTY"', '--fail-if-empty "$FAIL_ON_ERROR"', "empty", 0, {"FAIL_IF_EMPTY": "false"}, 0),
+            ('--transient-as-warnings "$TRANSIENT_AS_WARNINGS"', "--transient-as-warnings true", "nist", 2, {"TRANSIENT_AS_WARNINGS": "false"}, 1),
+            ('--transient-codes "$TRANSIENT_CODES"', "", "nist", 2, {"TRANSIENT_CODES": "429"}, 1),
+            ('--exit-code "${EXIT_CODE:-99}"', "--exit-code 0", "nist", 2, {}, 0),
+        )
+        empty = real("http503")
+        empty.update(total=0, successful=0, errors=0, error_map={})
+        for old, new, name, exit_code, env, expected in mutations:
+            with self.subTest(mutation=old):
+                self.assertIn(old, original)
+                report = empty if name == "empty" else real(name)
+                self.assertEqual(self.decide(report, exit_code, **env)[0], expected)  # the real step
+                mutated = original.replace(old, new)
+                self.assertNotEqual(self.decide(report, exit_code, script=mutated, **env)[0], expected)
+
+
+@unittest.skipUnless(shell_available(), "needs bash and python3")
+class TheInputCheckStep(unittest.TestCase):
+    def check(self, codes):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "step.sh")
+            with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(run_block("Check the inputs"))
+            variables = dict(os.environ, TRANSIENT_CODES=codes)
+            return subprocess.run([shutil.which("bash"), "-e", path.replace("\\", "/")], env=variables,
+                                  capture_output=True, text=True).returncode
+
+    def test_server_error_codes_and_408_429_are_accepted(self):
+        for codes in ("429,502,503,504", "408", "503", "500,501", "429,503,599"):
+            with self.subTest(codes=codes):
+                self.assertEqual(self.check(codes), 0)
+
+    def test_everything_else_is_refused(self):
+        for codes in ("404", "200", "301", "403,503", "", "503,", ",503", " 503", "503 ", "5xx", "50", "5033", "503\n", "503\n404",
+                      "503\n429", "429,\n503", "abc", "503;ls"):
+            with self.subTest(codes=codes):
+                self.assertEqual(self.check(codes), 1)
+
+
 class TheWorkflowFile(unittest.TestCase):
     """Static checks on the wiring that unit tests of the script cannot see."""
 
@@ -341,7 +578,11 @@ class TheWorkflowFile(unittest.TestCase):
 
     def test_the_job_has_least_permissions_and_a_time_limit(self):
         self.assertRegex(self.text, r"\n    permissions:\n      contents: read\n")
-        self.assertRegex(self.text, r"\n    timeout-minutes: \d+\n")
+        self.assertRegex(self.text, r"\n    timeout-minutes: \$\{\{ inputs\.timeout-minutes \}\}\n")
+        self.assertRegex(self.text, r'timeout-minutes:\n(?:.*\n)*?        type: number\n        default: 20\n')
+
+    def test_the_checkout_keeps_no_credentials(self):
+        self.assertRegex(self.text, r"actions/checkout@[0-9a-f]{40} # v[\d.]+\n        with:\n          persist-credentials: false\n")
 
     def test_lychee_writes_json_under_the_runner_temp_folder_and_never_fails_the_step_itself(self):
         self.assertIn("format: json", self.text)

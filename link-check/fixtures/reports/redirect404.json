@@ -1,0 +1,51 @@
+{
+  "total": 2,
+  "unique": 2,
+  "successful": 1,
+  "unknown": 0,
+  "unsupported": 0,
+  "timeouts": 0,
+  "redirects": 2,
+  "remaps": 0,
+  "excludes": 0,
+  "errors": 1,
+  "cached": 0,
+  "success_map": {},
+  "error_map": {
+    "link-check/fixtures/scratch/redirect404/a.md": [
+      {
+        "url": "https://httpbin.org/redirect-to?url=https%3A%2F%2Fhttpbin.org%2Fstatus%2F404",
+        "status": {
+          "text": "Rejected status code: 404 Not Found",
+          "code": 404
+        },
+        "redirects": {
+          "origin": "https://httpbin.org/redirect-to?url=https%3A%2F%2Fhttpbin.org%2Fstatus%2F404",
+          "redirects": [
+            {
+              "url": "https://httpbin.org/status/404",
+              "code": 302
+            }
+          ]
+        },
+        "span": {
+          "line": 3,
+          "column": 1
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 277617812
+        }
+      }
+    ]
+  },
+  "timeout_map": {},
+  "suggestion_map": {},
+  "redirect_map": {},
+  "excluded_map": {},
+  "duration": {
+    "secs": 0,
+    "nanos": 277973582
+  },
+  "detailed_stats": false
+}
