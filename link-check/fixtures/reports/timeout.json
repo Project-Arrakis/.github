@@ -1,0 +1,42 @@
+{
+  "total": 2,
+  "unique": 2,
+  "successful": 1,
+  "unknown": 0,
+  "unsupported": 0,
+  "timeouts": 1,
+  "redirects": 0,
+  "remaps": 0,
+  "excludes": 0,
+  "errors": 0,
+  "cached": 0,
+  "success_map": {},
+  "error_map": {},
+  "timeout_map": {
+    "link-check/fixtures/scratch/timeout/a.md": [
+      {
+        "url": "http://never-answers.example/",
+        "status": {
+          "text": "Timeout",
+          "details": "Request timed out"
+        },
+        "span": {
+          "line": 2,
+          "column": 1
+        },
+        "duration": {
+          "secs": 125,
+          "nanos": 12478295
+        }
+      }
+    ]
+  },
+  "suggestion_map": {},
+  "redirect_map": {},
+  "excluded_map": {},
+  "duration": {
+    "secs": 125,
+    "nanos": 12881735
+  },
+  "detailed_stats": false
+}

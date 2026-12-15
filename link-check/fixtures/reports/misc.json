@@ -1,0 +1,87 @@
+{
+  "total": 6,
+  "unique": 6,
+  "successful": 1,
+  "unknown": 0,
+  "unsupported": 1,
+  "timeouts": 0,
+  "redirects": 0,
+  "remaps": 0,
+  "excludes": 4,
+  "errors": 0,
+  "cached": 0,
+  "success_map": {},
+  "error_map": {},
+  "timeout_map": {},
+  "suggestion_map": {},
+  "redirect_map": {},
+  "excluded_map": {
+    "link-check/fixtures/scratch/misc/a.md": [
+      {
+        "url": "ftp://ftp.example.invalid/file",
+        "status": {
+          "text": "Excluded",
+          "details": "This is due to your 'exclude' values"
+        },
+        "span": {
+          "line": 9,
+          "column": 1
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 506
+        }
+      },
+      {
+        "url": "mailto:nobody-at-example.com",
+        "status": {
+          "text": "Excluded",
+          "details": "This is due to your 'exclude' values"
+        },
+        "span": {
+          "line": 7,
+          "column": 1
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 236
+        }
+      },
+      {
+        "url": "tel:+15555550100",
+        "status": {
+          "text": "Excluded",
+          "details": "This is due to your 'exclude' values"
+        },
+        "span": {
+          "line": 13,
+          "column": 1
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 225
+        }
+      },
+      {
+        "url": "https://httpbin.org/status/201",
+        "status": {
+          "text": "Excluded",
+          "details": "This is due to your 'exclude' values"
+        },
+        "span": {
+          "line": 5,
+          "column": 1
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 13434
+        }
+      }
+    ]
+  },
+  "duration": {
+    "secs": 0,
+    "nanos": 172524529
+  },
+  "detailed_stats": false
+}

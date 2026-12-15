@@ -1,0 +1,102 @@
+{
+  "total": 5,
+  "unique": 2,
+  "successful": 0,
+  "unknown": 0,
+  "unsupported": 0,
+  "timeouts": 0,
+  "redirects": 0,
+  "remaps": 0,
+  "excludes": 0,
+  "errors": 5,
+  "cached": 0,
+  "success_map": {},
+  "error_map": {
+    "link-check/fixtures/scratch/sameline/a.md": [
+      {
+        "url": "file:///home/runner/work/.github/.github/link-check/fixtures/scratch/sameline/no-such-file.md",
+        "status": {
+          "text": "File not found. Check if file exists and path is correct",
+          "details": "File not found. Check if file exists and path is correct"
+        },
+        "span": {
+          "line": 9,
+          "column": 1
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 6302
+        }
+      },
+      {
+        "url": "https://httpbin.org/status/503",
+        "status": {
+          "text": "Rejected status code: 503 Service Unavailable",
+          "code": 503
+        },
+        "span": {
+          "line": 5,
+          "column": 1
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 254761388
+        }
+      },
+      {
+        "url": "https://httpbin.org/status/503",
+        "status": {
+          "text": "Rejected status code: 503 Service Unavailable",
+          "code": 503
+        },
+        "span": {
+          "line": 3,
+          "column": 1
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 51842069
+        }
+      },
+      {
+        "url": "file:///home/runner/work/.github/.github/link-check/fixtures/scratch/sameline/no-such-file.md",
+        "status": {
+          "text": "File not found. Check if file exists and path is correct",
+          "details": "File not found. Check if file exists and path is correct"
+        },
+        "span": {
+          "line": 7,
+          "column": 1
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 20289
+        }
+      },
+      {
+        "url": "https://httpbin.org/status/503",
+        "status": {
+          "text": "Rejected status code: 503 Service Unavailable",
+          "code": 503
+        },
+        "span": {
+          "line": 5,
+          "column": 49
+        },
+        "duration": {
+          "secs": 0,
+          "nanos": 659066710
+        }
+      }
+    ]
+  },
+  "timeout_map": {},
+  "suggestion_map": {},
+  "redirect_map": {},
+  "excluded_map": {},
+  "duration": {
+    "secs": 0,
+    "nanos": 661258790
+  },
+  "detailed_stats": false
+}

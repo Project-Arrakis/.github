@@ -1,0 +1,65 @@
+name: Link check tests
+
+# Tests of the script inside reusable-link-check.yml (which link results fail the job and which only warn), run against real
+# lychee reports; one run of the reusable workflow on working links (must pass) and one on a deliberately broken link (the
+# broken link must be counted; see the note on that job).
+
+on:
+  pull_request:
+    paths:
+      - "link-check/**"
+      - ".github/workflows/reusable-link-check.yml"
+      - ".github/workflows/link-check-test.yml"
+  push:
+    branches: [main]
+    paths:
+      - "link-check/**"
+      - ".github/workflows/reusable-link-check.yml"
+      - ".github/workflows/link-check-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: link-check classifier tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the tests
+        run: python3 -I link-check/test_classify_lychee.py
+
+  workflow-on-good-links:
+    name: reusable workflow on working links
+    uses: ./.github/workflows/reusable-link-check.yml
+    with:
+      paths: "link-check/fixtures/good/*.md"
+
+  # GitHub does not let a job that calls a reusable workflow carry continue-on-error, so a call that is meant to fail would
+  # leave this workflow red for good. The call below therefore runs in report-only mode (fail-on-error false): the job
+  # passes, but the broken internal link must be counted in the workflow's outputs. That the same link fails the job in the
+  # default mode is covered by the unit tests (real lychee reports) and by the canary run recorded in the pull request.
+  workflow-on-bad-link:
+    name: reusable workflow on a broken link
+    uses: ./.github/workflows/reusable-link-check.yml
+    with:
+      paths: "link-check/fixtures/bad/*.md"
+      fail-on-error: false
+
+  bad-link-was-counted:
+    name: the broken link was counted
+    needs: workflow-on-bad-link
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.workflow-on-bad-link.result }}
+          BROKEN: ${{ needs.workflow-on-bad-link.outputs.broken-links }}
+          UNREACHABLE: ${{ needs.workflow-on-bad-link.outputs.unreachable-links }}
+        run: |
+          echo "result=$RESULT broken=$BROKEN unreachable=$UNREACHABLE"
+          [ "$RESULT" = "success" ] && [ "$BROKEN" = "1" ] && [ "$UNREACHABLE" = "0" ]
