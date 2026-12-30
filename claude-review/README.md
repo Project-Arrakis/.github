@@ -15,12 +15,15 @@ Do the secret first: without it the job fails.
 
 - Runs for pull requests from branches of the same repository. Forks and bot authors (Dependabot among them) are skipped,
   and a skipped job shows as passed: it is not a review.
-- Fails if the secret is missing or no comment was posted.
-- Loads no settings or hooks from the pull request's checkout. The plugin and the actions are pinned by commit.
-- Claude reads the changes, so text in a pull request can try to steer it. Its tools are limited to reading files and
-  reading and commenting on pull requests; the job token can write to pull requests of that repository and nothing else.
-- Anyone who can push a branch can also edit the caller workflow. The token is only as safe as the list of people with
-  write access.
+- Fails if the secret is missing or Claude returns no result. A result can still be thin or wrong: it is advice.
+- Claude has no shell, cannot write files or reach the web, and posts nothing. It gets the diff, the title, the
+  description and the checkout (symbolic links removed), not the comments. A second job, without the Claude token,
+  posts what it returns.
+- Text in a pull request can still try to steer what the review says. Nothing here is a sandbox: the limits are Claude
+  Code's permission rules, in a job whose own token can only read.
+- Anyone who can push a branch can also edit the caller workflow. The Claude token is only as safe as the list of
+  people with write access.
+- Every push to an open pull request, drafts included, uses the token account's plan limits.
 
 ## Updating the pins
 
