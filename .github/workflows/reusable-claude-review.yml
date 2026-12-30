@@ -98,13 +98,15 @@ jobs:
           github_token: ${{ github.token }}
           plugin_marketplaces: ./.claude-review-plugins
           plugins: pr-review-toolkit@claude-plugins-official
+          # Agents run in the foreground: the action ends at the first answer, and background agents would be lost.
+          settings: '{"env":{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":"1"}}'
           # dontAsk replaces the action's default auto mode: what is not allowed is refused. The bare "Bash" in the deny
           # list also beats the plugin command, which asks for it. No settings from the pull request's checkout.
           claude_args: |
             --setting-sources user
             --strict-mcp-config
             --permission-mode dontAsk
-            --allowedTools "Grep,Glob,Agent,Task,Skill"
+            --allowedTools "Agent,Task,Skill,StructuredOutput"
             --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Read(//proc/**),Read(.git/**)"
             --max-turns 60
             --json-schema '{"type":"object","additionalProperties":false,"required":["findings","not_checked"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","file","line","problem"],"properties":{"severity":{"enum":["critical","important","suggestion"]},"file":{"type":"string"},"line":{"type":"integer"},"problem":{"type":"string"}}}},"not_checked":{"type":"string","minLength":1}}}'
@@ -154,5 +156,5 @@ jobs:
                    | map("- **\(.severity)** `\(.file | quiet):\(.line)`: \(.problem | quiet)") | join("\n")) end),
             "\n**Not checked:** \(.not_checked | quiet)",
             "\n<sub>Advisory. It does not approve or block.</sub>"
-          ' | head -c 60000 > review.md
+          ' | jq -Rrs '.[0:60000]' > review.md
           gh pr comment "$PR" --repo "$REPO" --body-file review.md
