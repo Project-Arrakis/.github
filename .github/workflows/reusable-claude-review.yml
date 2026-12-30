@@ -78,6 +78,15 @@ jobs:
           path: .claude-review-plugins
           persist-credentials: false
 
+      # Claude Code keeps the official marketplace's name for its GitHub source, which cannot be pinned here. The pinned
+      # copy is offered under a name of its own, holding the one plugin.
+      - name: Name the pinned plugin
+        run: |
+          set -euo pipefail
+          jq -n '{name: "pinned-review-plugins", owner: {name: "Project Arrakis"},
+                  plugins: [{name: "pr-review-toolkit", source: "./plugins/pr-review-toolkit"}]}' \
+            > .claude-review-plugins/.claude-plugin/marketplace.json
+
       # Claude has no shell, so the pull request is handed to it as files. Comments are left out: anyone can write one.
       - name: Write the pull request to files
         env:
@@ -97,7 +106,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.claude_code_oauth_token }}
           github_token: ${{ github.token }}
           plugin_marketplaces: ./.claude-review-plugins
-          plugins: pr-review-toolkit@claude-plugins-official
+          plugins: pr-review-toolkit@pinned-review-plugins
           # Agents run in the foreground: the action ends at the first answer, and background agents would be lost.
           settings: '{"env":{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":"1"}}'
           # dontAsk replaces the action's default auto mode: what is not allowed is refused. The bare "Bash" in the deny
