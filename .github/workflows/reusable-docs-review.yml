@@ -81,7 +81,14 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The workflow's own token: without it the action asks for an OIDC token, which needs an id-token
+          # permission that no caller grants. It can read the code and write the comment, nothing more.
+          github_token: ${{ secrets.GITHUB_TOKEN }}
           track_progress: "true"
+          # Read the diff and the files, write the one comment. No edits and no network.
+          claude_args: |
+            --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),mcp__github_comment__update_claude_comment"
+            --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch"
           prompt: |
             You are reviewing this pull request's documentation changes as a technical writer/editor, not a code reviewer.
 
